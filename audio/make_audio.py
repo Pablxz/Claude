@@ -71,10 +71,35 @@ def noise(d, fc=None, hp=None):
     return x
 
 
+def speak(text, pitch=50, speed=160, voice='es-419', robo=0.0, gain=1.0):
+    """Spanish speech from espeak-ng, resampled to SR. robo > 0 adds a metallic ring-modulated edge."""
+    import subprocess, tempfile, os
+    with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as f:
+        path = f.name
+    subprocess.run(['espeak-ng', '-v', voice, '-p', str(pitch), '-s', str(speed), '-a', '180', '-w', path, text], check=True)
+    with wave.open(path) as w:
+        sr = w.getframerate(); x = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(float) / 32768
+    os.unlink(path)
+    x = np.interp(np.arange(int(len(x) * SR / sr)) * sr / SR, np.arange(len(x)), x)
+    nz = np.nonzero(np.abs(x) > .01)[0]
+    if len(nz):
+        x = x[max(0, nz[0] - 200):nz[-1] + 2000]
+    if robo:
+        t = np.arange(len(x)) / SR
+        x = x * (1 - robo) + x * np.sin(2 * np.pi * 70 * t) * robo
+    return x / max(1e-6, np.abs(x).max()) * gain
+
+
 class Mix:
     def __init__(self, dur):
         self.buf = np.zeros(int(dur * SR) + SR)
+        self.voice = np.zeros_like(self.buf)
         self.dur = dur
+
+    def say(self, t, sig, amp=.8):
+        i = int(t * SR)
+        j = min(len(self.voice), i + len(sig))
+        self.voice[i:j] += amp * sig[:j - i]
 
     def add(self, t, sig, amp=1.0):
         i = int(t * SR)
@@ -84,7 +109,10 @@ class Mix:
         self.buf[i:j] += amp * sig[:j - i]
 
     def render(self, path, fade_in=.05, fade_out=.6):
-        x = self.buf[:int(self.dur * SR)]
+        # duck music and effects under the voices
+        v = np.convolve(np.abs(self.voice), np.ones(4410) / 4410, mode='same')
+        duck = 1 - .55 * np.clip(v * 12, 0, 1)
+        x = (self.buf * duck + self.voice)[:int(self.dur * SR)]
         n0, n1 = int(fade_in * SR), int(fade_out * SR)
         x[:n0] *= np.linspace(0, 1, n0)
         x[-n1:] *= np.linspace(1, 0, n1)
@@ -346,7 +374,7 @@ def robot():
     M.add(3.4, sfx_tick(.35)); M.add(3.55, sfx_tick(.3))
     M.add(4.6, sfx_click(.45)); M.add(4.62, sfx_zap(.18)); M.add(4.9, sfx_slide(400, 900, .5, .12))   # plugged in, charging
     M.add(5.8, sfx_click(.5))                                                                           # light switch
-    for k, t in enumerate([6.8, 8.3]):
+    for k, t in enumerate([7.6, 9.0]):
         M.add(t, sfx_snore(1.4, .2))
     # 2: the alarm
     M.add(9.7, sfx_alarm(1.4))
@@ -409,7 +437,21 @@ def robot():
         M.add(t, sfx_tick(.3)); M.add(t + .02, bell(79 + 4 * i, .4, .12))
     M.add(55.9, sfx_click(.4)); M.add(56.0, sfx_slide(400, 900, .5, .1))
     M.add(56.7, sfx_click(.45))
-    M.add(57.4, sfx_snore(1.4, .18))
+    M.add(58.3, sfx_snore(1.4, .18))
+    R = dict(pitch=62, speed=165, robo=.35)        # the robot
+    B = dict(pitch=22, speed=140, robo=.45)        # the boss
+    M.say(.9, speak('¡Mañana es mi entrevista!', **R))
+    M.say(6.4, speak('Buenas noches.', pitch=55, speed=130, robo=.35), .6)
+    M.say(19.35, speak('¡Ay no! ¡Llego tarde!', pitch=75, speed=190, robo=.35))
+    M.say(32.1, speak('¡Ay, ay, ay!', pitch=80, speed=200, robo=.35), .7)
+    M.say(36.2, speak('¡Llegas tarde!', **B), .9)
+    M.say(37.05, speak('Lo siento...', pitch=50, speed=130, robo=.35), .65)
+    M.say(42.5, speak('¡Yo lo arreglo!', pitch=68, speed=175, robo=.35))
+    M.say(46.25, speak('¡Bien hecho! ¡Estás contratado!', **B), .9)
+    M.say(49.0, speak('¡Sííí!', pitch=85, speed=150, robo=.35))
+    for t, w in [(54.2, 'Uno.'), (54.7, 'Dos.'), (55.2, 'Tres.')]:
+        M.say(t, speak(w, pitch=60, speed=170, robo=.35), .7)
+    M.say(57.0, speak('Buenas noches.', pitch=55, speed=130, robo=.35), .6)
     M.render('audio/robot.wav')
 
 
@@ -439,13 +481,13 @@ def conectar():
     M.add(8.15, sfx_slide(500, 700, .25, .1)); M.add(8.45, sfx_slide(700, 500, .25, .08))   # "?"
     # C: connected
     M.add(10.3, sfx_clang(.15, 1100))
-    sfx_mumble(10.75, 11.45, 67, M, .12, seed=4)
+    M.say(10.75, speak('¡Hola, vecina!', pitch=60, speed=165), .85)
     for k, m in enumerate([79, 83, 86, 91, 88]):                                    # the note travels the string
         M.add(11.1 + k * .24, bell(m, .6, .12))
     M.add(12.3, sfx_tick(.2, 2600)); M.add(12.35, sfx_tick(.15, 2900))               # the can buzzes
     M.add(12.45, sting_surprise(.3))
     M.add(13.05, bell(84, .9, .15))
-    sfx_mumble(13.35, 13.9, 74, M, .1, seed=9)
+    M.say(13.35, speak('¡Hola!', pitch=88, speed=160, voice='es-419+f3'), .85)
     M.add(13.6, sfx_slide(1400, 900, 1.0, .05, 'tri'))                               # the heart travels back
     for k, m in enumerate([88, 84, 81, 79]):
         M.add(13.65 + k * .25, bell(m, .6, .1))
